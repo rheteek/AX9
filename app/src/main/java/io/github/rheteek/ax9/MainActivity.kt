@@ -46,11 +46,11 @@ class MainActivity:ComponentActivity(){
         setContent{
             val dark=vm.dark
             val theme=if(dark) darkColorScheme(
-                primary=Color(0xff85f3ed),onPrimary=Color(0xff002f33),background=Color(0xff080f19),
-                onBackground=Color(0xfff2f7ff),surface=Color(0xff101b2b),onSurface=Color(0xfff2f7ff),
-                surfaceVariant=Color(0xff182638),onSurfaceVariant=Color(0xff9eafc5),outline=Color(0xff394c64)
+                primary=Color(0xff91caff),onPrimary=Color(0xff002f33),background=Color(0xff0b0e14),
+                onBackground=Color(0xfff2f7ff),surface=Color(0xff151a23),onSurface=Color(0xfff2f7ff),
+                surfaceVariant=Color(0xff1e2531),onSurfaceVariant=Color(0xff96a2b4),outline=Color(0xff394c64)
             ) else lightColorScheme(
-                primary=Color(0xff006f79),onPrimary=Color.White,background=Color(0xfff4f8fc),
+                primary=Color(0xff1665ab),onPrimary=Color.White,background=Color(0xfff8f9fc),
                 surface=Color.White,surfaceVariant=Color(0xffe5edf6),onSurfaceVariant=Color(0xff516378),
                 onSurface=Color(0xff0b1929),onBackground=Color(0xff0b1929),outline=Color(0xffb1bfcd)
             )
@@ -67,11 +67,11 @@ class MainActivity:ComponentActivity(){
     override fun onStop(){vm.presence(false);super.onStop()}
 }
 val cs @Composable get() = MaterialTheme.colorScheme
-val cyan=Color(0xff85f3ed)
+val cyan=Color(0xff8fd2ff)
 val blue=Color(0xff7aa8ff)
 val danger=Color(0xffff797c)
 val smallShape=RoundedCornerShape(18.dp)
-val gradient=Brush.linearGradient(listOf(cyan,Color(0xff8abcff)))
+val gradient=Brush.linearGradient(listOf(Color(0xff84e3ff),Color(0xff8aafff)))
 val ink=Color(0xff081b2b)
 val M=Icons.Rounded
 @Composable fun App(c:Chat){
@@ -86,20 +86,30 @@ val M=Icons.Rounded
     }
     val route=when{
         !c.ready -> "setup"
+        c.restoring -> "restore"
         c.me.isBlank() -> "auth"
         else -> c.screen
     }
-    val back = { c.screen=when(c.screen){"settings"->"chat";"person"->if(c.rid.isNotBlank())"settings" else "home";"admin","privacy"->"profile";else->"home"} }
-    BackHandler(route !in listOf("auth","home","setup")){back()}
+    val back = { c.screen=when(c.screen){"settings"->"chat";"person"->if(c.rid.isNotBlank())"settings" else "home";else->"home"} }
+    BackHandler(route !in listOf("auth","home","setup","restore")){back()}
     Box(Modifier.fillMaxSize().background(cs.background).safeDrawingPadding().imePadding()){
         AnimatedContent(route,transitionSpec={ (fadeIn(tween(210))+slideInHorizontally { it/12 }) togetherWith fadeOut(tween(110)) },label="page"){ page ->
-            if(c.me.isNotBlank() || page=="auth" || page=="setup") when(page){
+            if(c.me.isNotBlank() || page=="auth" || page=="setup" || page=="restore") when(page){
                 "setup"-> Empty(M.CloudOff,"Firebase config needed","Add google-services.json to the app module, or build the local emulator variant.")
                 "auth"-> Access(c)
-                "home"-> Home(c)
+                "restore"-> Column(Modifier.fillMaxSize(),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
+                    Logo(true)
+                    Spacer(Modifier.height(24.dp))
+                    if(c.restoreFailed){
+                        Muted("Couldn’t reconnect. Your session is saved.")
+                        TextButton(onClick={c.restore()}){ Text("Try again") }
+                        TextButton(onClick={c.logout()}){ Text("Switch account") }
+                    }else CircularProgressIndicator(Modifier.size(23.dp),strokeWidth=2.dp)
+                }
+                "home"-> key(c.me){MainPages(c)}
                 "new","create"-> Directory(c,page=="create",back)
-                "profile"-> Profile(c,back)
                 "admin"-> Admin(c,back)
+                "requests"-> Requests(c,back)
                 "orbit"-> Orbit(c,back)
                 "person"-> Person(c,c.person,back)
                 "chat"-> ThreadPage(c,back)
@@ -112,11 +122,8 @@ val M=Icons.Rounded
 }
 
 @Composable fun Logo(big:Boolean=false){
-    Row(verticalAlignment=Alignment.CenterVertically){
-        Image(painter=androidx.compose.ui.res.painterResource(R.drawable.mark),contentDescription="AX9 logo",modifier=Modifier.size(if(big)70.dp else 43.dp).clip(RoundedCornerShape(if(big)21.dp else 14.dp)))
-        Spacer(Modifier.width(if(big)14.dp else 10.dp))
-        Text("AX9",fontSize=if(big)46.sp else 29.sp,fontWeight=FontWeight.Black,letterSpacing=(-1.4).sp,fontStyle=FontStyle.Italic,color=cs.onBackground)
-    }
+    Text("AX9",fontSize=if(big)44.sp else 31.sp,fontWeight=FontWeight.ExtraBold,
+        letterSpacing=(-1.6).sp,color=cs.onBackground)
 }
 @Composable fun IconBtn(icon:ImageVector,desc:String,tint:Color=cs.onBackground,action:()->Unit){
     IconButton(onClick=action){Icon(icon,desc,tint=tint)}
@@ -179,15 +186,17 @@ val M=Icons.Rounded
     bmp?.let{Image(it,"Shared image",mod,contentScale=fit)}
 }
 @Composable fun Avatar(c:Chat,id:String,size:Int=52,ice:Boolean=false,group:Boolean=false){
-    val hue=(id.hashCode().toLong() and 0xffff)%330
-    val colors=listOf(Color.hsv(hue.toFloat(),.40f,.95f),Color.hsv(hue+30f,.64f,.84f))
+    val palette=listOf(0xff8db9ff,0xffb8a0ff,0xff7edbc7,0xffffb5a3,0xffffcd90,0xffa9c8ee,0xffefacca)
+    val shade=Color(palette[Math.floorMod(id.hashCode(),palette.size)])
+    val colors=listOf(lerp(shade,Color.White,.28f),shade)
     Box(Modifier.size(size.dp).then(if(ice) Modifier.drawBehind{
-        for(i in 1..9)drawCircle(cyan.copy(.065f),radius=this.size.width/2+i.dp.toPx())
+        drawCircle(Brush.radialGradient(listOf(Color.Transparent,cyan.copy(.42f),Color.Transparent),radius=this.size.width*.70f),radius=this.size.width*.70f)
     }.border(2.dp,Brush.sweepGradient(listOf(cyan,Color.White,blue,cyan)),CircleShape).padding(4.dp) else Modifier)
         .clip(CircleShape).background(Brush.linearGradient(colors)), contentAlignment=Alignment.Center){
         if(group)Icon(M.Groups,null,tint=ink) else{
             Text(label(c.name(id)),fontWeight=FontWeight.SemiBold,fontSize=(size*.33f).sp,color=ink)
-            Encoded(c.state["details/$id"].s("photo"),Modifier.matchParentSize())
+            val photo=c.state["details/$id"].s("photo")
+            if(photo.isNotBlank())Encoded(photo,Modifier.matchParentSize())
         }
     }
 }

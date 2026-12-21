@@ -3,7 +3,8 @@ plugins {
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
 }
-if (file('google-services.json').exists()) apply plugin: 'com.google.gms.google-services'
+def labBuild = project.findProperty('ax9Lab') == 'true'
+if (!labBuild && file('google-services.json').exists()) apply plugin: 'com.google.gms.google-services'
 
 android {
     namespace 'io.github.rheteek.ax9'
@@ -12,8 +13,8 @@ android {
         applicationId 'io.github.rheteek.ax9'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '1.0.0'
+        versionCode 3
+        versionName '1.2.0'
         buildConfigField 'boolean', 'LOCAL_LAB', (project.findProperty('ax9Lab') == 'true').toString()
         buildConfigField 'String', 'UPDATE_REPO', '"rheteek/AX9"'
     }
@@ -24,7 +25,7 @@ android {
     kotlinOptions { jvmTarget = '17' }
     buildFeatures { compose true; buildConfig true }
     buildTypes {
-        debug { applicationIdSuffix null }
+        debug { if (labBuild) applicationIdSuffix '.lab' }
         release {
             minifyEnabled true
             shrinkResources true

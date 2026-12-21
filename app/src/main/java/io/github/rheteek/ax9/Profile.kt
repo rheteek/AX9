@@ -37,7 +37,7 @@ import java.net.URL
 import org.json.JSONObject
 import kotlinx.coroutines.tasks.await
 
-@Composable fun Profile(c:Chat,back:()->Unit){
+@Composable fun Profile(c:Chat){
     val me=c.me
     if(me=="")return
     val details=c.state["details/$me"]
@@ -45,15 +45,19 @@ import kotlinx.coroutines.tasks.await
     var name by remember(c.name(me)){mutableStateOf(c.name(me))}
     var bio by remember(details.s("bio")){mutableStateOf(details.s("bio"))}
     var edit by remember{mutableStateOf(false)}
+    var username by remember{mutableStateOf(false)}
     var remove by remember{mutableStateOf(false)}
     var update by remember{mutableStateOf("")}
     val ctx=LocalContext.current
     val pick=imagePicker(c,true){c.write("details/$me/photo",it)}
-    Frame("Your profile",back){
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(top=12.dp,bottom=26.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+        Text("Profile",fontSize=29.sp,fontWeight=FontWeight.Bold,letterSpacing=(-1).sp)
         Column(Modifier.fillMaxWidth().padding(vertical=6.dp),horizontalAlignment=Alignment.CenterHorizontally){
             Box(Modifier.clickable{pick()}){Avatar(c,me,94)}
             Name(c,me,23)
-            Muted("@"+c.handle(me))
+            TextButton(onClick={username=true}){
+                Text("@"+c.handle(me));Spacer(Modifier.width(7.dp));Icon(M.Edit,"Edit username",Modifier.size(15.dp))
+            }
             Row{
                 TextButton(onClick=pick){Text("Change photo")}
                 if(details.s("photo").isNotEmpty())TextButton(onClick={remove=true}){Text("Remove",color=danger)}
@@ -61,10 +65,11 @@ import kotlinx.coroutines.tasks.await
         }
         Field("Name",name){name=it.take(50)}
         Field("Bio",bio){bio=it.take(200)}
-        Action("Save profile",M.Check,name.isNotBlank()){
+        if(name!=c.name(me)||bio!=details.s("bio"))Action("Save profile",M.Check,name.isNotBlank()){
             c.launch{c.db.updateChildren(mapOf("cards/$me/name" to name.trim(),"details/$me/bio" to bio)).await();c.notice="Profile saved"}
         }
         Tile(M.ManageAccounts,"Email and phone",c.email+"  ·  "+profile.s("number").ifBlank{"Add number"}){edit=true}
+        Tile(M.AlternateEmail,"Change username","@"+c.handle(me)){username=true}
         Section("Privacy")
         Muted("Your name and username appear in search. You choose who sees the rest. Contacts are people you add.")
         val levels=listOf("Only me","Contacts","Everyone")
@@ -100,6 +105,24 @@ import kotlinx.coroutines.tasks.await
         }
         if(c.admin)Tile(M.Shield,"Moderation","Reports, badges and access"){c.screen="admin"}
         Tile(M.Logout,"Sign out",warn=true){c.logout()}
+    }
+    if(username){
+        var next by remember{mutableStateOf(c.handle(me))}
+        var pass by remember{mutableStateOf("")}
+        val valid=runCatching{cleanHandle(next)}.getOrNull()
+        Dialog(onDismissRequest={if(!c.busy)username=false}){
+            Column(Modifier.background(cs.surface,smallShape).verticalScroll(rememberScrollState()).padding(20.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Text("Change username",fontSize=21.sp,fontWeight=FontWeight.Bold)
+                Field("Username",next){next=it.take(26)}
+                Muted(if(valid==null)"Start with a letter. Use 3–25 letters, numbers or underscores." else "Sign in as @$valid. Your old username will become available.")
+                Field("Current password",pass,true){pass=it}
+                if(c.notice.isNotBlank())Muted(c.notice)
+                Action(if(c.busy)"Saving…" else "Save username",M.Check,valid!=null && valid!=c.handle(me) && pass.isNotEmpty() && !c.busy){
+                    c.rename(next,pass){username=false}
+                }
+                TextButton(onClick={username=false},enabled=!c.busy){Text("Cancel")}
+            }
+        }
     }
     if(remove)Ask("Remove your photo?","Your initials will be shown instead.","Remove",{remove=false}){c.write("details/$me/photo",null)}
     if(update!="")Ask("AX9 $update is available","Review this release on GitHub and choose the APK to update.","Open release",{update=""}){
@@ -146,8 +169,18 @@ fun newer(tag:String,current:String):Boolean{
     val blocked=c.isBlocked(id)
     var report by remember{mutableStateOf(false)}
     var reason by remember{mutableStateOf("")}
-    Tile(if(friend)M.PersonRemove else M.PersonAdd,if(friend)"Remove friend" else "Add to contacts"){
-        c.toggle("contacts/${c.me}/$id",!friend)
+    val sentPath="requests/$id/${c.me}"
+    DisposableEffect(sentPath){
+        if(id.isNotBlank() && c.me.isNotBlank())c.watch(sentPath,sentPath)
+        onDispose{c.unwatch(sentPath)}
+    }
+    val pending=c.state[sentPath]?.exists()==true
+    when {
+        friend -> Tile(M.PersonRemove,"Remove friend"){c.unfriend(id)}
+        blocked -> Unit
+        c.state["requests"]?.hasChild(id)==true -> Decide(c,id)
+        pending -> Tile(M.Schedule,"Request sent","Tap to cancel"){c.request(id,false)}
+        else -> Tile(M.PersonAdd,"Send friend request"){c.request(id,true)}
     }
     Tile(M.Flag,"Report account"){report=true}
     Tile(M.Block,if(blocked)"Unblock" else "Block",warn=!blocked){
@@ -193,12 +226,32 @@ fun newer(tag:String,current:String):Boolean{
         }
         Section("Recent photos")
         val pics=c.state["recent"]?.children?.filter{it.s("kind") in listOf("photo","sketch")&&it.key!!>c.option(r).s("hidden")}.orEmpty().takeLast(12).reversed()
-        if(pics.isEmpty())Muted("Photos and sketches will appear here.")
+        if(pics.isEmpty())Muted("Recent photos will appear here.")
         else LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){items(pics,key={it.key!!}){Media(c,r,it,Modifier.size(105.dp))}}
         if(group){
             Section("Members")
             c.room?.child("members").keys().forEach{ uid->Tile(M.Person,c.name(uid),"@"+c.handle(uid)){c.person=uid;c.screen="person"}}
         }else if(id!=""){Section("People and safety");Safety(c,id)}
+    }
+}
+@Composable fun Decide(c:Chat,id:String){
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+        Box(Modifier.weight(1f)){Action("Accept",M.Check){c.respond(id,true)}}
+        OutlinedButton(onClick={c.respond(id,false)}){Text("Decline")}
+    }
+}
+@Composable fun Requests(c:Chat,back:()->Unit){
+    Frame("Friend requests",back){
+        val ids=c.state["requests"].keys().filterNot(c::isBlocked)
+        if(ids.isEmpty())Muted("No pending requests")
+        ids.forEach {id->
+            Row(Modifier.fillMaxWidth().clickable{c.rid="";c.person=id;c.screen="person"}.padding(vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+                Avatar(c,id)
+                Column(Modifier.padding(start=14.dp)){Name(c,id);Muted("@"+c.handle(id))}
+            }
+            Decide(c,id)
+            HorizontalDivider(color=cs.outline.copy(.4f))
+        }
     }
 }
 @Composable fun Admin(c:Chat,back:()->Unit){

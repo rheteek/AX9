@@ -23,7 +23,7 @@ fun Snap?.keys() = this?.children?.mapNotNull { it.key }.orEmpty()
 fun Snap?.preview(): String = when (s("kind")) {
     "photo" -> "Photo"
     "voice" -> "Voice note"
-    "sketch" -> "Sketch"
+    "sketch","ink" -> "Drawing"
     else -> s("text").ifBlank { "Start the conversation" }
 }
 fun label(name:String) = name.trim().split(Regex("\\s+")).take(2).joinToString("") { it.take(1).uppercase() }
@@ -45,6 +45,10 @@ class Chat(app: Application): AndroidViewModel(app) {
     var busy by mutableStateOf(false)
     var notice by mutableStateOf("")
     var screen by mutableStateOf("home")
+    var tab by mutableIntStateOf(0)
+    var restoring by mutableStateOf(ready && auth.currentUser != null)
+    var restoreFailed by mutableStateOf(false)
+    val drafts=mutableStateMapOf<String,String>()
     var rid by mutableStateOf("")
     var person by mutableStateOf("")
     var foreground = true
@@ -71,13 +75,45 @@ class Chat(app: Application): AndroidViewModel(app) {
     fun launch(block:suspend ()->Unit) = userScope.launch {
         try { block() } catch(e:CancellationException){ throw e } catch(e:Exception){notice=errorText(e)}
     }
-    init {
-        if(ready && auth.currentUser != null) {
-            busy=true
-            launch {
-                try { connect(auth.uid!!) } catch(e:Exception) { auth.signOut(); throw e } finally { busy=false }
-            }
+    init { if(restoring) restore() }
+
+    fun restore(){
+        if(busy)return
+        val id=auth.uid ?: return logout()
+        busy=true
+        restoreFailed=false
+        launch {
+            try {
+                withTimeout(15000){connect(id)}
+                restoring=false
+            } catch(e:Exception){
+                if(e is CancellationException && e !is TimeoutCancellationException)throw e
+                if(e is FirebaseAuthInvalidUserException || e is SuspendedAccount){
+                    logout()
+                    notice=errorText(e)
+                }else restoreFailed=true
+            }finally{busy=false}
         }
+    }
+    private class SuspendedAccount:IllegalStateException("This account has been disabled.")
+
+    fun rename(value:String, password:String, done:()->Unit) = launch {
+        if(busy)return@launch
+        val next=cleanHandle(value)
+        val uid=me
+        val old=handle(uid)
+        require(old.isNotEmpty() && old!=next){"Enter a different username."}
+        busy=true
+        try{
+            val user=auth.currentUser ?: error("Sign in again to continue.")
+            val mail=user.email ?: error("Verify your email before continuing.")
+            user.reauthenticate(EmailAuthProvider.getCredential(mail,password)).await()
+            val owner=ref("handles/$next").get().await().value
+            require(owner==null || owner==uid){"That username is taken."}
+            db.refreshAliases(uid,next,"",mail,password,previousHandle=old)
+            done()
+            notice="Your username is now @$next"
+        }finally{busy=false}
     }
     fun sign(register:Boolean,id:String,password:String,display:String,confirm:String) {
         if(busy)return
@@ -118,7 +154,7 @@ class Chat(app: Application): AndroidViewModel(app) {
         } else notice="Contact details updated"
     }
     private suspend fun connect(id:String,display:String=""){
-        check(ref("disabled/$id").get().await().value!=true) { "This account has been disabled." }
+        if(ref("disabled/$id").get().await().value==true)throw SuspendedAccount()
         if(!ref("cards/$id").get().await().exists()){
             val name = display.trim().ifBlank { "Nova "+id.take(4) }.take(50)
             val h = name.lowercase().filter { it in 'a'..'z' }.take(14).ifEmpty { "nova" }+"_"+id.take(7).lowercase()
@@ -129,11 +165,12 @@ class Chat(app: Application): AndroidViewModel(app) {
         me=id
         watch("disabled","disabled/$id"){if(it.value==true){logout();notice="This account has been disabled."}}
         watch("admin","admins/$id")
-        listOf("blocks","private","privacy","contacts","options").forEach{watch(it,"$it/$id")}
+        listOf("private","privacy","options","requests").forEach{watch(it,"$it/$id")}
         watch("verified","verified")
+        watch("blocks","blocks/$id"){syncStories()}
+        watch("contacts","contacts/$id"){syncStories()}
         watch("cards","cards"){ snap -> snap.keys().forEach { who ->
             watch("details/$who","details/$who")
-            watch("stories/$who","stories/$who")
         }}
         watch("connected",".info/connected"){if(it.value==true) presence(foreground)}
         watch("inbox","inbox/$id"){snap -> snap.keys().forEach { observeRoom(it) } }
@@ -165,11 +202,18 @@ class Chat(app: Application): AndroidViewModel(app) {
         watches.remove(key)?.let{ it.first.removeEventListener(it.second) }
         state.remove(key)
     }
+    private fun syncStories(){
+        val audience=state["contacts"].keys().filterNot(::isBlocked).toSet()+me
+        watches.keys.filter{it.startsWith("stories/") && it.substringAfter('/') !in audience}.forEach(::unwatch)
+        audience.forEach { watch("stories/$it","stories/$it") }
+    }
     fun refreshPeople() {
         cards.keys().forEach { id ->
-            for(path in listOf("details/$id","stories/$id")){ unwatch(path); watch(path,path) }
+            val path="details/$id"
+            unwatch(path);watch(path,path)
+            unwatch("stories/$id")
         }
-        notice="Profiles refreshed"
+        syncStories()
     }
     private fun observeRoom(r:String) {
         watch("r/$r","rooms/$r"){ room ->
@@ -236,16 +280,44 @@ class Chat(app: Application): AndroidViewModel(app) {
         m.setValue(fields).await()
         if(body!=null)try{ref("media/$r/${m.key}").setValue(body).await()}catch(e:Exception){m.removeValue();throw e}
     }
+    fun draw(r:String, drawing:Drawing) = launch {
+        val uid=me
+        val data=withContext(Dispatchers.Default){ drawing.encode() }
+        ref("messages/$r").push().setValue(mapOf(
+            "kind" to "ink", "author" to uid, "at" to ServerValue.TIMESTAMP,
+            "text" to "", "ink" to data
+        )).await()
+    }
     fun burn(r:String,key:String) = launch {
-        delay(620)
-        db.updateChildren(mapOf("media/$r/$key" to null,"messages/$r/$key" to null)).await()
+        db.updateChildren(mapOf("media/$r/$key" to null,"messages/$r/$key" to null,"reactions/$r/$key" to null)).await()
+    }
+    fun request(id:String,send:Boolean) = launch {
+        require(id!=me && id.isNotBlank() && me.isNotBlank())
+        val node=ref("requests/$id/$me")
+        if(send)node.setValue(ServerValue.TIMESTAMP).await() else node.removeValue().await()
+        notice=if(send)"Friend request sent" else "Request canceled"
+    }
+    fun respond(id:String,accept:Boolean)=launch {
+        val changes=mutableMapOf<String,Any?>("requests/$me/$id" to null)
+        if(accept){
+            changes["contacts/$me/$id"]=true
+            changes["contacts/$id/$me"]=true
+        }
+        db.updateChildren(changes).await()
+        if(accept)refreshPeople()
+        notice=if(accept)"You and ${name(id)} are now friends." else "Request declined"
+    }
+    fun unfriend(id:String)=launch{
+        db.updateChildren(mapOf("contacts/$me/$id" to null,"contacts/$id/$me" to null)).await()
+        notice="Removed from contacts"
     }
     fun logout(){
         presence(false);calls.end()
         userScope.cancel()
         userScope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
         watches.keys.toList().forEach(::unwatch)
-        state.clear(); me="";rid="";person="";screen="home";busy=false;auth.signOut()
+        state.clear();drafts.clear();me="";rid="";person="";screen="home";tab=0
+        busy=false;restoring=false;restoreFailed=false;auth.signOut()
     }
     override fun onCleared(){ if(me.isNotBlank())logoutSession() }
     private fun logoutSession(){presence(false);calls.end();userScope.cancel();watches.keys.toList().forEach(::unwatch)}

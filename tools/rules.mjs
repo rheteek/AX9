@@ -29,14 +29,20 @@ const rules = {
   admins:{$u:{'.read':'auth != null && auth.uid == $u'}},
   disabled:{'.read':mod,$u:{'.read':'auth != null && auth.uid == $u','.write':mod+" && auth.uid != $u && !root.child('admins').child($u).exists()",...flag}},
   verified:publicFlag,
-  cards:{'.read':active,$u:{'.write':self,'.validate':"newData.hasChildren(['name','handle']) && root.child('handles').child(newData.child('handle').val()).val() == auth.uid",name:str(50),handle:val("newData.isString() && newData.val().matches(/^[a-z][a-z0-9_]{2,24}$/)"),...extra}},
-  handles:{$h:{'.read':active,'.write':active+" && $h.matches(/^[a-z][a-z0-9_]{2,24}$/) && "+ownerId}},
+  cards:{'.read':active,$u:{'.write':self,'.validate':"newData.hasChildren(['name','handle']) && newData.parent().parent().child('handles').child(newData.child('handle').val()).val() == auth.uid",name:str(50),handle:val("newData.isString() && newData.val().matches(/^[a-z][a-z0-9_]{2,24}$/)"),...extra}},
+  handles:{$h:{'.read':active,'.write':active+" && $h.matches(/^[a-z][a-z0-9_]{2,24}$/) && (("+ownerId+") || (!newData.exists() && data.val() == auth.uid && newData.parent().parent().child('cards').child(auth.uid).child('handle').val() != $h))"}},
   // Only an exact password-derived address is readable. No listing or clear email.
   aliases:{$key:{'.read':"$key.matches(/^[0-9a-f]{64}$/)",'.write':active+" && (!data.exists() || data.child('uid').val() == auth.uid) && (!newData.exists() || newData.child('uid').val() == auth.uid)",'.validate':"newData.hasChildren(['uid','box'])",uid:str(128),box:str(600),...extra}},
   private:user(self,{number:str(18),handleKey:str(64),phoneKey:str(64),...extra}),
   numbers:{$hash:{'.read':active+" && (!data.exists() || ("+visible('phone','data.val()')+"))",'.write':active+" && (("+ownerId+") || (!newData.exists() && data.val() == auth.uid))"}},
   privacy:user(self,{$field:val("newData.val() == 'Everyone' || newData.val() == 'Contacts' || newData.val() == 'Only me'")}),
-  contacts:user(self,{$v:flag}), blocks:user(self,{$v:flag}),
+  requests:{$u:{'.read':self,$v:{
+    '.read':active+" && auth.uid == $v",
+    '.write':active+" && (($u == auth.uid && !newData.exists()) || ($v == auth.uid && $u != $v && (!newData.exists() || (!data.exists() && root.child('cards').child($u).exists() && root.child('cards').child($v).exists() && !root.child('disabled').child($u).exists() && !root.child('requests').child($v).child($u).exists() && !root.child('contacts').child($v).child($u).exists() && "+blocked('$u','$v')+"))))",
+    ...stamp
+  }}},
+  contacts:{$u:{'.read':self,$v:{'.write':active+" && (auth.uid == $u || (auth.uid == $v && (!newData.exists() || (root.child('requests').child($v).child($u).exists() && "+blocked('$u','$v')+"))))",...flag}}},
+  blocks:user(self,{$v:flag}),
   details:user(visible('profile'),{bio:str(200),photo:str(105000),...extra}),
   presence:user(visible('seen'),{online:val('newData.isBoolean()'),at:stamp,...extra}),
   stories:user(visible('status')+" && (auth.uid == $u || !data.exists() || data.child('at').val() > now - 86400000)",{'.validate':"newData.hasChildren(['at','image'])",image:str(360000),at:stamp,...extra}),
@@ -52,12 +58,13 @@ const rules = {
   inbox:{$u:{'.read':self,$r:{'.write':canSend+" && "+member('$u')+" && newData.val() == true"}}},
   messages:{$r:{'.read':inside,'$m':{
     '.write':canSend+" && (!data.exists() || data.child('author').val() == auth.uid) && (!newData.exists() || newData.child('author').val() == auth.uid)",
-    '.validate':"newData.hasChildren(['author','kind','at','text']) && ((!data.exists() && newData.child('at').val() >= now - 60000 && newData.child('at').val() <= now + 10000) || (data.exists() && newData.child('at').val() == data.child('at').val() && newData.child('kind').val() == data.child('kind').val()))",
-    author:str(128),kind:val("newData.val() == 'text' || newData.val() == 'photo' || newData.val() == 'voice' || newData.val() == 'sketch'"),
+    '.validate':"newData.hasChildren(['author','kind','at','text']) && (newData.child('kind').val() != 'ink' || newData.child('ink').exists()) && ((!data.exists() && newData.child('at').val() >= now - 60000 && newData.child('at').val() <= now + 10000) || (data.exists() && newData.child('at').val() == data.child('at').val() && newData.child('kind').val() == data.child('kind').val()))",
+    author:str(128),kind:val("newData.val() == 'text' || newData.val() == 'photo' || newData.val() == 'voice' || newData.val() == 'sketch' || newData.val() == 'ink'"),
+    ink:val("newData.parent().child('kind').val() == 'ink' && newData.isString() && newData.val().length <= 48000"),
     text:str(3000),at:val("newData.isNumber()"),reply:str(64),edited:flag,...extra
   }}},
   media:{$r:{$m:{'.read':inside+" && "+msg+".exists()",'.write':canSend+" && "+msg+".child('author').val() == auth.uid",...str(360000)}}},
-  reactions:{$r:{'.read':inside,$m:{$u:{'.write':canSend+" && $u == auth.uid && "+msg+".exists()",...str(12)}}}},
+  reactions:{$r:{'.read':inside,$m:{'.write':canSend+" && !newData.exists() && "+msg+".child('author').val() == auth.uid && !newData.parent().parent().parent().child('messages').child($r).child($m).exists()",$u:{'.write':canSend+" && $u == auth.uid && "+msg+".exists()",...str(12)}}}},
   receipts:{$r:{'.read':inside,$u:{'.write':inside+" && $u == auth.uid",delivered:str(64),seen:str(64),...extra}}},
   typing:{$r:{'.read':inside,$u:{'.write':canSend+" && $u == auth.uid",...stamp}}},
   calls:{$r:{

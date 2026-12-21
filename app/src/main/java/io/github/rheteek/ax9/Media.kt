@@ -39,8 +39,6 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.net.Uri
 import android.util.Base64
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.ui.input.pointer.pointerInput
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -136,34 +134,6 @@ private fun photo(ctx:Context,uri:Uri,avatar:Boolean):String{
             }.onFailure{stop()}
         }
         Text("Voice note")
-    }
-}
-data class Line(val a:Offset,val b:Offset,val color:Color)
-@Composable fun Sketch(c:Chat,close:()->Unit){
-    val lines=remember{mutableStateListOf<Line>()}
-    var hue by remember{mutableStateOf(cyan)}
-    val base=Color(0xff0c1d30)
-    Dialog(close){
-        Column(Modifier.background(cs.surface,smallShape).padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-            Text("Sketch",fontWeight=FontWeight.Bold,fontSize=20.sp)
-            Canvas(Modifier.fillMaxWidth().aspectRatio(1f).clip(smallShape).background(base).pointerInput(hue){
-                detectDragGestures{p,delta->p.consume();lines+=Line((p.position-delta)/size.width.toFloat(),p.position/size.width.toFloat(),hue)}
-            }){lines.forEach{drawLine(it.color,it.a*size.width,it.b*size.width,size.width*.014f,StrokeCap.Round)}}
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                listOf(cyan,blue,Color.White,danger,Color.Yellow).forEach{col->
-                    Box(Modifier.size(30.dp).background(col,CircleShape).border(if(hue==col)3.dp else 0.dp,cs.outline,CircleShape).clickable{hue=col})
-                }
-                IconBtn(M.Refresh,"Clear"){lines.clear()}
-            }
-            Action("Send sketch",M.Send,lines.isNotEmpty()){
-                val image=Bitmap.createBitmap(800,800,Bitmap.Config.ARGB_8888)
-                val canvas=android.graphics.Canvas(image);canvas.drawColor(base.toArgb())
-                val pen=android.graphics.Paint(1).apply{strokeWidth=11f;strokeCap=android.graphics.Paint.Cap.ROUND}
-                lines.forEach{pen.color=it.color.toArgb();canvas.drawLine(it.a.x*800,it.a.y*800,it.b.x*800,it.b.y*800,pen)}
-                c.launch{c.send("","sketch",withContext(Dispatchers.Default){encode(image)})}
-                close()
-            }
-        }
     }
 }
 @Composable fun Media(c:Chat,r:String,m:Snap,mod:Modifier=Modifier){

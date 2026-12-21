@@ -51,6 +51,7 @@ class Calls(val app:Application,val c:Chat){
     var speaker by mutableStateOf(false)
     var local by mutableStateOf<VideoTrack?>(null)
     var remote by mutableStateOf<VideoTrack?>(null)
+    private var releasing by mutableStateOf(false)
     private var id=""
     private var caller=false
     private var answerApplied=false
@@ -78,6 +79,7 @@ class Calls(val app:Application,val c:Chat){
     }
     fun start(r:String,wantVideo:Boolean){
         if(room.isNotBlank())return
+        if(releasing){c.notice="Finishing the last call. Try again in a moment.";return}
         val token=UUID.randomUUID().toString()
         room=r;id=token;video=wantVideo;caller=true;phase="Calling"
         val node=ref
@@ -120,7 +122,7 @@ class Calls(val app:Application,val c:Chat){
         }
     }
     fun accept(){
-        if(phase!="Incoming")return
+        if(phase!="Incoming" || releasing)return
         ring?.stop()
         val offer=c.state["call/$room"].s("offer")
         if(offer.isBlank())return end(false)
@@ -211,10 +213,24 @@ class Calls(val app:Application,val c:Chat){
         pc=null;remote=null;local=null;camera=null;helper=null;videoSource=null;audioSource=null;mic=null
         muted=false;cameraOn=true;answerApplied=false;remoteReady=false;added.clear()
         if(p!=null){route(false);audio.mode=AudioManager.MODE_NORMAL}
-        main.postDelayed({
-            runCatching{device?.stopCapture()};device?.dispose();h?.dispose()
-            p?.dispose();localVideo?.dispose();m?.dispose();a?.dispose();v?.dispose()
-        },350)
+        // Wait for video views to detach, then release native resources off the UI thread.
+        if(p!=null){
+            releasing=true
+            main.postDelayed({
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        runCatching{device?.stopCapture()}
+                        runCatching{device?.dispose()}
+                        runCatching{h?.dispose()}
+                        runCatching{p.dispose()}
+                        runCatching{localVideo?.dispose()}
+                        runCatching{m?.dispose()}
+                        runCatching{a?.dispose()}
+                        runCatching{v?.dispose()}
+                    } finally { main.post{releasing=false} }
+                }
+            },350)
+        }
     }
 }
 

@@ -17,6 +17,24 @@ class LogicTest {
         assertFalse(newer("v1.0.0","1.0.0"))
         assertFalse(newer("1.8.5","1.9.0"))
     }
+    @Test fun handlesAreCanonical() {
+        assertEquals("lyra_22",cleanHandle(" @Lyra_22 "))
+        listOf("12bob","a","a b","/boo","x.com","@bad#id","x".repeat(26)).forEach{
+            assertTrue(runCatching{cleanHandle(it)}.isFailure)
+        }
+    }
+    @Test fun drawingsPreserveCoordinatesAndRejectBadData(){
+        val pts=listOf(androidx.compose.ui.geometry.Offset(.3f,-.73f),androidx.compose.ui.geometry.Offset(.93f,1.2f))
+        val ink=Drawing("id-1",listOf(Mark(3,2,pts)))
+        val decoded=Drawing.decode(ink.encode())!!
+        assertEquals(ink.anchor,decoded.anchor)
+        assertEquals(3,decoded.lines.single().hue)
+        assertEquals(2,decoded.lines.single().weight)
+        pts.zip(decoded.lines.single().points).forEach{(a,b)->assertTrue((a-b).getDistance()<.001f)}
+        assertNull(Drawing.decode("broken"))
+        assertNull(Drawing.decode("a".repeat(48001)))
+        assertNull(Drawing.decode(ink.encode().take(8)))
+    }
     @Test fun fallbackAvatar() {
         assertEquals("AB",label("  Ada   Bell  Chen"))
         assertEquals("A",label("Ada"))

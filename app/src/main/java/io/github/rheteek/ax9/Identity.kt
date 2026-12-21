@@ -12,6 +12,14 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+fun cleanHandle(raw:String):String {
+    val value=raw.trim().removePrefix("@").lowercase()
+    require(value.matches(Regex("[a-z][a-z0-9_]{2,24}"))) {
+        "Use 3–25 letters, digits or underscores. Start with a letter."
+    }
+    return value
+}
+
 fun phone(value: String): String {
     val n = value.filterNot { it in " -()" }
     require(n.matches(Regex("[+][1-9][0-9]{7,14}"))) { "Include your country code, like +1 202 555 0123." }
@@ -55,7 +63,7 @@ suspend fun DatabaseReference.lookupLogin(raw: String, password: String): String
     return key.open(box)
 }
 
-suspend fun DatabaseReference.refreshAliases(uid: String, handle: String, number: String, email: String, password: String, oldNumber: String? = null) {
+suspend fun DatabaseReference.refreshAliases(uid: String, handle: String, number: String, email: String, password: String, oldNumber: String? = null, previousHandle:String? = null) {
     val prior = child("private/$uid").get().await()
     val changes = mutableMapOf<String,Any?>()
     suspend fun bind(field: String, name: String) {
@@ -66,7 +74,13 @@ suspend fun DatabaseReference.refreshAliases(uid: String, handle: String, number
         if (key != null) changes["aliases/${key.address}"] = mapOf("uid" to uid,"box" to key.seal(email))
     }
     bind("handleKey",handle)
-    bind("phoneKey",number)
+    if(previousHandle==null) bind("phoneKey",number)
+    else {
+        // Reserve, release and rotate login credentials in a single server write.
+        changes["handles/$handle"]=uid
+        changes["cards/$uid/handle"]=handle
+        changes["handles/$previousHandle"]=null
+    }
     if (oldNumber != null && oldNumber != number) {
         if (oldNumber.isNotBlank()) changes["numbers/${numberKey(oldNumber)}"] = null
         if (number.isNotBlank()) changes["numbers/${numberKey(number)}"] = uid
